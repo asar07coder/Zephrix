@@ -28,6 +28,9 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
+        
+      - name: Generate Windows icons
+        run: npx tauri icon src-tauri/icons/icon.png
 
       - name: Build Windows NSIS installer (.exe)
         run: npx tauri build --bundles nsis
