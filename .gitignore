@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-apk/
+zephrix_files.txt
+zephrix-release-pack.zip
+.env
+.env.local
+src-tauri/target/
+src-tauri/gen/
+*.keystore
+*.jks
+
+.aistudio/
