@@ -1,232 +1,187 @@
-import { ArrowDownLeft, ArrowUpRight, Search, ShieldCheck, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { formatBytes, formatRelativeTime } from '../p2p/peerUtils';
-import type { HistoryEntry } from '../p2p/types';
+import { useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  Clock,
+  Copy,
+  FileCheck2,
+  ShieldCheck,
+} from 'lucide-react';
+import type { HistoryRecord } from '../types/zephrix';
+import {
+  formatBytes,
+  formatSpeed,
+  formatTimestamp,
+  truncateHash,
+} from '../utils/formatters';
 
 interface HistoryViewProps {
-  entries: HistoryEntry[];
-  onClearHistory: () => void;
-  onGoToTransfer: () => void;
+  records: HistoryRecord[];
+  onCopyText: (text: string) => void;
 }
 
-type HistoryFilter = 'all' | 'file' | 'clipboard';
+type DirectionFilter = 'all' | 'sent' | 'received';
 
-export function HistoryView({ entries, onClearHistory, onGoToTransfer }: HistoryViewProps) {
-  const [filter, setFilter] = useState<HistoryFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [confirmClear, setConfirmClear] = useState(false);
+export function HistoryView({ records, onCopyText }: HistoryViewProps) {
+  const [filter, setFilter] = useState<DirectionFilter>('all');
+  const [copiedHashId, setCopiedHashId] = useState<string | null>(null);
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return entries.filter((entry) => {
-      if (filter !== 'all' && entry.kind !== filter) return false;
-      if (!q) return true;
-      return (
-        entry.title.toLowerCase().includes(q) ||
-        entry.peerNickname.toLowerCase().includes(q) ||
-        entry.peerId.toLowerCase().includes(q)
-      );
-    });
-  }, [entries, filter, searchQuery]);
+  const filteredRecords =
+    filter === 'all'
+      ? records
+      : records.filter((record) => record.direction === filter);
+
+  const totalBytesTransferred = records.reduce((acc, r) => acc + r.sizeBytes, 0);
+
+  const handleCopyHash = (record: HistoryRecord) => {
+    onCopyText(record.sha256);
+    setCopiedHashId(record.id);
+    window.setTimeout(() => {
+      setCopiedHashId((curr) => (curr === record.id ? null : curr));
+    }, 1500);
+  };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className="w-full max-w-[1040px] mx-auto space-y-5 pb-24 md:pb-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-100 md:text-2xl">
+          <h1 className="font-display text-2xl font-semibold text-white tracking-tight">
             Transfer History
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Local log of completed, SHA-256 verified, and clipboard transfers stored on this device.
+          <p className="text-sm text-zinc-400 mt-0.5 font-mono-tabular">
+            {records.length} completed · {formatBytes(totalBytesTransferred)} verified over LAN
           </p>
         </div>
 
-        {entries.length > 0 && (
-          <div className="flex items-center gap-2 shrink-0">
-            {confirmClear ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearHistory();
-                    setConfirmClear(false);
-                  }}
-                  className="inline-flex min-h-[36px] items-center rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
-                >
-                  Confirm Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
-                >
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-rose-500/40 hover:text-rose-300 whitespace-nowrap"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Clear Log</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Controls */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* Segmented Direction Filter */}
         <div
-          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1"
           role="group"
-          aria-label="Filter transfer history"
+          aria-label="Filter transfer direction"
+          className="inline-flex items-center p-1 rounded-xl bg-zinc-900/80 border border-white/10"
         >
-          {(['all', 'file', 'clipboard'] as const).map((tab) => (
+          {(['all', 'sent', 'received'] as const).map((option) => (
             <button
-              key={tab}
+              key={option}
               type="button"
-              onClick={() => setFilter(tab)}
-              className={`min-h-[34px] rounded-md px-3.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                filter === tab
-                  ? 'bg-zinc-800 text-emerald-300'
-                  : 'text-zinc-400 hover:text-zinc-200'
+              onClick={() => setFilter(option)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                filter === option
+                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35'
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
               }`}
             >
-              {tab === 'all' ? 'All' : tab === 'file' ? 'Files' : 'Clipboard'}
+              {option}
             </button>
           ))}
         </div>
-
-        <div className="relative w-full sm:max-w-xs">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
-            aria-hidden="true"
-          />
-          <label htmlFor="history-search" className="sr-only">
-            Search history
-          </label>
-          <input
-            id="history-search"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter by file or peer..."
-            className="h-10 w-full rounded-lg border border-zinc-800 bg-zinc-900/70 pl-9 pr-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
-          />
-        </div>
       </div>
 
-      {/* Results Table / Empty State */}
-      {filtered.length === 0 ? (
-        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/35 px-6 py-12 text-center">
-          <p className="text-sm font-medium text-zinc-200">
-            {entries.length === 0 ? 'No transfers recorded yet' : 'No matching history entries'}
+      {filteredRecords.length === 0 ? (
+        <section className="bento-card rounded-2xl p-12 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center mx-auto mb-3 text-zinc-400">
+            <Clock className="w-6 h-6" />
+          </div>
+          <h2 className="font-display text-lg font-semibold text-white">
+            No Transfers Recorded
+          </h2>
+          <p className="text-sm text-zinc-400 mt-1 max-w-sm mx-auto">
+            Completed LAN file transfers will appear here with automatic SHA-256
+            integrity hashes.
           </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            {entries.length === 0
-              ? 'Send or receive a file or encrypted clipboard snippet to build your local history.'
-              : 'Try clearing your search or selecting a different category.'}
-          </p>
-          {entries.length === 0 && (
-            <button
-              type="button"
-              onClick={onGoToTransfer}
-              className="mt-4 inline-flex min-h-[38px] items-center rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              Start a Transfer
-            </button>
-          )}
-        </div>
+        </section>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/50">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-zinc-800 text-xs font-medium text-zinc-400">
-                <th className="px-4 py-3">Item</th>
-                <th className="px-4 py-3">Peer</th>
-                <th className="px-4 py-3 text-right">Size</th>
-                <th className="px-4 py-3">Integrity &amp; Status</th>
-                <th className="px-4 py-3 text-right">When</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800/70">
-              {filtered.map((entry) => (
-                <tr key={entry.id} className="transition-colors hover:bg-zinc-800/30">
-                  <td className="max-w-[260px] px-4 py-3">
-                    <div className="flex items-center gap-2.5">
-                      {entry.direction === 'sent' ? (
-                        <ArrowUpRight
-                          className="h-4 w-4 shrink-0 text-emerald-400"
-                          aria-label="Sent"
-                        />
-                      ) : (
-                        <ArrowDownLeft
-                          className="h-4 w-4 shrink-0 text-blue-400"
-                          aria-label="Received"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <span className="block truncate font-medium text-zinc-100">
-                          {entry.title}
-                        </span>
-                        {entry.storageTierLabel && (
-                          <span className="text-[11px] text-zinc-500">
-                            {entry.storageTierLabel}
-                          </span>
+        <section
+          aria-label="Completed Transfers"
+          className="bento-card rounded-2xl divide-y divide-white/10 overflow-hidden"
+        >
+          {filteredRecords.map((record) => {
+            const isSent = record.direction === 'sent';
+            const isCopied = copiedHashId === record.id;
+
+            return (
+              <div
+                key={record.id}
+                className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02] transition-colors"
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                      isSent
+                        ? 'bg-cyan-500/12 border-cyan-400/30 text-cyan-300'
+                        : 'bg-fuchsia-500/12 border-fuchsia-400/30 text-fuchsia-300'
+                    }`}
+                  >
+                    <FileCheck2 className="w-5 h-5" />
+                  </div>
+
+                  <div className="min-w-0">
+                    <p
+                      title={record.fileName}
+                      className="text-sm font-semibold text-white truncate"
+                    >
+                      {record.fileName}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs text-zinc-400">
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium ${
+                          isSent ? 'text-cyan-300' : 'text-fuchsia-300'
+                        }`}
+                      >
+                        {isSent ? (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
                         )}
-                      </div>
+                        {isSent ? 'Sent' : 'Received'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{record.peerName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular text-zinc-300">
+                        {formatBytes(record.sizeBytes)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        {formatSpeed(record.avgSpeedMbps)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        {formatTimestamp(record.timestamp)}
+                      </span>
                     </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-zinc-300 whitespace-nowrap">
-                    <span>{entry.peerNickname}</span>
-                    <span className="ml-1.5 font-mono text-zinc-500">{entry.peerId}</span>
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs text-zinc-400 tabular-nums whitespace-nowrap">
-                    {entry.kind === 'file' && typeof entry.size === 'number'
-                      ? formatBytes(entry.size)
-                      : 'Text'}
-                  </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
-                    {entry.status === 'completed' && entry.sha256Verified ? (
-                      <span
-                        className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-300"
-                        data-testid="sha256-verified-badge"
-                        title={entry.sha256 ? `SHA-256: ${entry.sha256}` : 'Full-file SHA-256 verified'}
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                        <span>SHA-256 Verified</span>
-                      </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-13 sm:pl-0">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyHash(record)}
+                    title={`Click to copy SHA-256: ${record.sha256}`}
+                    aria-label={`Copy SHA-256 hash for ${record.fileName}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 text-xs font-medium hover:bg-emerald-500/15 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span className="font-mono-tabular">Hash Copied</span>
+                      </>
                     ) : (
-                      <span
-                        className={
-                          entry.status === 'completed'
-                            ? 'text-emerald-400'
-                            : entry.status === 'declined' || entry.status === 'cancelled'
-                              ? 'text-amber-400'
-                              : 'text-rose-400'
-                        }
-                      >
-                        {entry.status === 'completed'
-                          ? 'Completed'
-                          : entry.status === 'declined'
-                            ? 'Declined'
-                            : entry.status === 'cancelled'
-                              ? 'Cancelled'
-                              : 'Failed'}
-                      </span>
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>SHA-256 Verified</span>
+                        <span className="hidden lg:inline font-mono-tabular text-[11px] text-emerald-200/70 ml-1">
+                          {truncateHash(record.sha256, 4)}
+                        </span>
+                        <Copy className="w-3 h-3 opacity-70" />
+                      </>
                     )}
-                  </td>
-                  <td className="px-4 py-3 text-right text-xs text-zinc-500 tabular-nums whitespace-nowrap">
-                    {formatRelativeTime(entry.timestamp)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
       )}
     </div>
   );

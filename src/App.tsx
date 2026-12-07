@@ -1,625 +1,548 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  cancelTransfer,
+  createSampleTransferBundle,
+  getInitialLanSnapshot,
+  respondToIncomingOffer,
+  scanLanDevices,
+  sendClipboard,
+  sendFiles,
+  setDeviceAutoAccept,
+  simulateIncomingEvent,
+  subscribeEvents,
+  syncSettingsToBackend
+} from './backend/lanBridge';
 import { ClipboardView } from './components/ClipboardView';
-import { CryptoInspectorDrawer } from './components/CryptoInspectorDrawer';
+import { HeaderBar } from './components/HeaderBar';
 import { HistoryView } from './components/HistoryView';
-import { DesktopSidebar, MobileBottomNav } from './components/Navigation';
 import {
-  QrScannerModal,
-  requestCameraAccessOnDemand,
-  type CameraProbeResult,
-} from './components/QrScannerModal';
+  QrShareModal,
+  ShortcutsModal,
+  ToastStack,
+} from './components/ModalsAndToasts';
+import type { ToastNotice } from './components/ModalsAndToasts';
 import { SettingsView } from './components/SettingsView';
-import { StatusHeader } from './components/StatusHeader';
+import { SidebarRail } from './components/SidebarRail';
 import { TransferView } from './components/TransferView';
-import {
-  createIdleCryptoState,
-  FrameType,
-  type CryptoInspectorState,
-  type DecryptedFrame,
-} from './crypto/e2ee';
-import { PeerManager } from './p2p/peerManager';
-import {
-  getConnectParamFromSearch,
-  normalizePeerId,
-  shouldAutoAcceptFile,
-} from './p2p/peerUtils';
-import {
-  clearHistoryStorage,
-  clearTrustedDevicesStorage,
-  loadHistory,
-  loadSettings,
-  loadTrustedDevices,
-  removeTrustedDevice,
-  saveHistory,
-  saveSettings,
-  saveTrustedDevices,
-  upsertTrustedDevice,
-} from './p2p/storage';
-import { TransferEngine, type QueuedFileInput } from './p2p/transferEngine';
+import { mapBrowserFiles } from './hooks/useFileDrop';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import type {
-  ActiveTransfer,
   AppSettings,
   ClipboardItem,
-  ConnectionState,
-  HistoryEntry,
-  NavTab,
-  NetworkPathInfo,
-  TrustedDevice,
-  WireMessage,
-} from './p2p/types';
-import { detectBestStorageTier } from './storage/diskStream';
+  DroppedFileItem,
+  HistoryRecord,
+  IncomingFileOffer,
+  LanDevice,
+  ShortcutAction,
+  TabId,
+  TransferSession,
+} from './types/zephrix';
 
-function createId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`;
+const SETTINGS_STORAGE_KEY = 'zephrix.settings.v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  deviceName: 'Workstation-Win11',
+  requireManualApproval: true,
+  defaultSaveFolder: 'Native Downloads',
+  lanPort: 53317,
+};
+
+function loadInitialSettings(): AppSettings {
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      deviceName:
+        typeof parsed.deviceName === 'string' && parsed.deviceName.trim()
+          ? parsed.deviceName
+          : DEFAULT_SETTINGS.deviceName,
+      requireManualApproval:
+        typeof parsed.requireManualApproval === 'boolean'
+          ? parsed.requireManualApproval
+          : DEFAULT_SETTINGS.requireManualApproval,
+      defaultSaveFolder: DEFAULT_SETTINGS.defaultSaveFolder,
+      lanPort: DEFAULT_SETTINGS.lanPort,
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
   }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('transfer');
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [trustedDevices, setTrustedDevices] = useState<TrustedDevice[]>(() => loadTrustedDevices());
-  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>(() => loadHistory());
-  const storageTierInfo = useMemo(() => detectBestStorageTier(), []);
+  const initialSnapshot = useRef(getInitialLanSnapshot()).current;
 
-  const [localPeerId, setLocalPeerId] = useState('');
-  const [remotePeerInput, setRemotePeerInput] = useState(() =>
-    typeof window !== 'undefined' ? getConnectParamFromSearch(window.location.search) ?? '' : '',
+  const [activeTab, setActiveTab] = useState<TabId>('transfer');
+  const [devices, setDevices] = useState<LanDevice[]>(initialSnapshot.devices);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
+    initialSnapshot.devices[0]?.id ?? 'dev-android-01',
   );
-  const [connectionState, setConnectionState] = useState<ConnectionState>('initializing');
-  const [remotePeerId, setRemotePeerId] = useState<string | null>(null);
-  const [remoteDeviceName, setRemoteDeviceName] = useState<string | null>(null);
-  const [networkPath, setNetworkPath] = useState<NetworkPathInfo | null>(null);
-  const [cryptoState, setCryptoState] = useState<CryptoInspectorState>(() =>
-    createIdleCryptoState(),
+  const [isDevicesOpen, setIsDevicesOpen] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+
+  const [stagedFiles, setStagedFiles] = useState<DroppedFileItem[]>([]);
+  const [activeSession, setActiveSession] = useState<TransferSession | null>(null);
+  const [history, setHistory] = useState<HistoryRecord[]>(initialSnapshot.history);
+  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>(
+    initialSnapshot.clipboard,
   );
-  const [isCryptoInspectorOpen, setIsCryptoInspectorOpen] = useState(false);
+  const [clipboardDraft, setClipboardDraft] = useState('');
 
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
-  const [cameraProbeResult, setCameraProbeResult] = useState<CameraProbeResult | null>(null);
-
-  const [activeTransfers, setActiveTransfers] = useState<ActiveTransfer[]>([]);
-  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
-
-  const peerManagerRef = useRef<PeerManager | null>(null);
-  const transferEngineRef = useRef<TransferEngine | null>(null);
-  const autoConnectTargetRef = useRef<string | null>(
-    typeof window !== 'undefined' ? getConnectParamFromSearch(window.location.search) : null,
-  );
-  const hasAutoConnectedRef = useRef(false);
-
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const trustedDevicesRef = useRef(trustedDevices);
-  trustedDevicesRef.current = trustedDevices;
-
-  const appendHistory = useCallback((entry: HistoryEntry) => {
-    setHistoryEntries((prev) => {
-      const next = [entry, ...prev].slice(0, 100);
-      saveHistory(next);
-      return next;
-    });
-  }, []);
-
-  const getNicknameForPeer = useCallback(
-    (peerId: string | null, fallbackName?: string | null): string => {
-      if (!peerId) return fallbackName ?? 'Peer';
-      const normalized = normalizePeerId(peerId);
-      const saved = trustedDevicesRef.current.find((d) => d.peerId === normalized);
-      if (saved?.nickname) return saved.nickname;
-      if (fallbackName) return fallbackName;
-      return `Device ${normalized}`;
-    },
-    [],
-  );
-
-  const handleSaveOrTouchTrustedDevice = useCallback(
-    (peerId: string, nickname?: string) => {
-      setTrustedDevices((prev) => {
-        const next = upsertTrustedDevice(prev, {
-          peerId,
-          nickname,
-          lastConnectedAt: Date.now(),
-        });
-        saveTrustedDevices(next);
-        return next;
-      });
-    },
-    [],
-  );
-
-  const handleDecryptedFrame = useCallback(
-    (frame: DecryptedFrame, senderPeerId: string) => {
-      if (frame.type === FrameType.FileChunk) {
-        transferEngineRef.current?.handleDecryptedFileChunk(frame);
-        return;
-      }
-
-      const peerNickname = getNicknameForPeer(senderPeerId, remoteDeviceName);
-
-      if (frame.type === FrameType.Clipboard) {
-        try {
-          const decodedText = new TextDecoder().decode(frame.plaintext);
-          const parsed = JSON.parse(decodedText) as {
-            id?: string;
-            text?: string;
-            sentAt?: number;
-          };
-          if (typeof parsed.text !== 'string' || !parsed.text.trim()) return;
-
-          const item: ClipboardItem = {
-            id: typeof parsed.id === 'string' && parsed.id ? parsed.id : createId('clip'),
-            peerId: senderPeerId,
-            peerNickname,
-            text: parsed.text,
-            direction: 'received',
-            timestamp: typeof parsed.sentAt === 'number' ? parsed.sentAt : Date.now(),
-            encrypted: true,
-          };
-
-          setClipboardItems((prev) => [item, ...prev]);
-          appendHistory({
-            id: createId('hist'),
-            kind: 'clipboard',
-            title: parsed.text.slice(0, 80),
-            peerId: senderPeerId,
-            peerNickname,
-            direction: 'received',
-            status: 'completed',
-            timestamp: item.timestamp,
-          });
-        } catch {
-          setErrorBanner('Received an encrypted clipboard payload that could not be parsed.');
-        }
-      }
-    },
-    [appendHistory, getNicknameForPeer, remoteDeviceName],
-  );
-
-  const handleDecryptedFrameRef = useRef(handleDecryptedFrame);
-  handleDecryptedFrameRef.current = handleDecryptedFrame;
-
-  const handleWireMessage = useCallback(
-    (message: WireMessage, senderPeerId: string) => {
-      const peerNickname = getNicknameForPeer(senderPeerId, remoteDeviceName);
-
-      switch (message.type) {
-        case 'hello': {
-          setRemoteDeviceName(message.deviceName);
-          handleSaveOrTouchTrustedDevice(senderPeerId, message.deviceName);
-          break;
-        }
-
-        case 'file-offer':
-        case 'file-accept':
-        case 'file-decline':
-        case 'file-pause':
-        case 'file-resume':
-        case 'file-cancel':
-        case 'file-eof':
-        case 'file-complete': {
-          const savedDevice = trustedDevicesRef.current.find(
-            (d) => d.peerId === normalizePeerId(senderPeerId),
-          );
-          const autoAccept = shouldAutoAcceptFile(
-            settingsRef.current.requireManualApproval,
-            savedDevice?.autoAccept,
-          );
-          transferEngineRef.current?.handleControlMessage(
-            message,
-            senderPeerId,
-            peerNickname,
-            autoAccept,
-          );
-          break;
-        }
-
-        case 'clipboard': {
-          const item: ClipboardItem = {
-            id: message.id || createId('clip'),
-            peerId: senderPeerId,
-            peerNickname,
-            text: message.text,
-            direction: 'received',
-            timestamp: message.sentAt || Date.now(),
-            encrypted: false,
-          };
-          setClipboardItems((prev) => [item, ...prev]);
-          appendHistory({
-            id: createId('hist'),
-            kind: 'clipboard',
-            title: message.text.slice(0, 80),
-            peerId: senderPeerId,
-            peerNickname,
-            direction: 'received',
-            status: 'completed',
-            timestamp: item.timestamp,
-          });
-          break;
-        }
-      }
-    },
-    [appendHistory, getNicknameForPeer, handleSaveOrTouchTrustedDevice, remoteDeviceName],
-  );
-
-  const handleWireMessageRef = useRef(handleWireMessage);
-  handleWireMessageRef.current = handleWireMessage;
-
+  const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   useEffect(() => {
-    const manager = new PeerManager(
-      settingsRef.current.peerServer,
-      settingsRef.current.deviceName,
-      {
-        onLocalIdChange: (peerId) => {
-          setLocalPeerId(peerId);
-        },
-        onConnectionStateChange: (nextState) => {
-          setConnectionState(nextState);
-          if (nextState === 'connected') {
-            setErrorBanner(null);
-            const currentRemote = manager.getRemotePeerId();
-            if (currentRemote) {
-              handleSaveOrTouchTrustedDevice(currentRemote);
-            }
-          } else if (nextState === 'ready' || nextState === 'disconnected') {
-            void transferEngineRef.current?.resetAllForDisconnect();
-          }
+    void syncSettingsToBackend(settings);
+  }, [settings]);
+  const [isQrOpen, setIsQrOpen] = useState(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [incomingOffer, setIncomingOffer] = useState<IncomingFileOffer | null>(null);
 
-          if (
-            nextState === 'ready' &&
-            autoConnectTargetRef.current &&
-            !hasAutoConnectedRef.current
-          ) {
-            hasAutoConnectedRef.current = true;
-            const target = autoConnectTargetRef.current;
-            setRemotePeerInput(target);
-            try {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('connect');
-              window.history.replaceState({}, '', url.toString());
-            } catch {
-              // Ignore history errors
-            }
-            manager.connect(target);
-          }
-        },
-        onRemotePeerChange: (nextRemoteId, nextRemoteName) => {
-          setRemotePeerId(nextRemoteId);
-          setRemoteDeviceName(nextRemoteName ?? null);
-          if (nextRemoteId && nextRemoteName) {
-            handleSaveOrTouchTrustedDevice(nextRemoteId, nextRemoteName);
-          }
-        },
-        onNetworkPathChange: (pathInfo) => {
-          setNetworkPath(pathInfo);
-        },
-        onCryptoStateChange: (nextCryptoState) => {
-          setCryptoState(nextCryptoState);
-        },
-        onDecryptedFrame: (frame, senderPeerId) => {
-          handleDecryptedFrameRef.current(frame, senderPeerId);
-        },
-        onMessage: (message, senderPeerId) => {
-          handleWireMessageRef.current(message, senderPeerId);
-        },
-        onError: (msg) => {
-          setErrorBanner(msg);
-        },
-      },
-    );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const clipboardInputRef = useRef<HTMLInputElement | null>(null);
 
-    const engine = new TransferEngine(manager, {
-      onTransfersChange: (list) => {
-        setActiveTransfers(list);
-      },
-      onHistoryRecord: (entry) => {
-        appendHistory(entry);
-      },
-      onError: (msg) => {
-        setErrorBanner(msg);
-      },
-    });
+  const selectedDevice =
+    devices.find((d) => d.id === selectedDeviceId) ?? devices[0];
 
-    peerManagerRef.current = manager;
-    transferEngineRef.current = engine;
-    manager.initialize();
-
-    return () => {
-      void engine.resetAllForDisconnect();
-      engine.revokeCreatedUrls();
-      manager.destroy();
-      transferEngineRef.current = null;
-      peerManagerRef.current = null;
-    };
-  }, [appendHistory, handleSaveOrTouchTrustedDevice]);
-
-  const resolvedRemoteNickname = useMemo(() => {
-    if (!remotePeerId) return null;
-    const saved = trustedDevices.find((d) => d.peerId === remotePeerId);
-    return saved?.nickname || remoteDeviceName || null;
-  }, [remotePeerId, remoteDeviceName, trustedDevices]);
-
-  const pendingApprovalCount = useMemo(
-    () =>
-      activeTransfers.filter(
-        (t) => t.direction === 'received' && t.status === 'pending-approval',
-      ).length,
-    [activeTransfers],
-  );
-
-  // Dynamically request camera permission ONLY inside the explicit "Scan QR" click handler
-  const handleOpenScannerClick = useCallback(async () => {
-    const probe = await requestCameraAccessOnDemand();
-    setCameraProbeResult(probe);
-    setIsScannerOpen(true);
-  }, []);
-
-  const handleCloseScanner = useCallback(() => {
-    setIsScannerOpen(false);
-    setCameraProbeResult(null);
-  }, []);
-
-  const handleConnect = useCallback((targetPeerId: string) => {
-    setErrorBanner(null);
-    const normalized = normalizePeerId(targetPeerId);
-    setRemotePeerInput(normalized);
-    peerManagerRef.current?.connect(normalized);
-  }, []);
-
-  const handleDisconnect = useCallback(() => {
-    void transferEngineRef.current?.resetAllForDisconnect();
-    peerManagerRef.current?.disconnect();
-  }, []);
-
-  const handleRegenerateId = useCallback(() => {
-    setErrorBanner(null);
-    peerManagerRef.current?.regenerateId();
-  }, []);
-
-  const handleSaveDevice = useCallback((peerId: string, nickname: string) => {
-    setTrustedDevices((prev) => {
-      const next = upsertTrustedDevice(prev, { peerId, nickname, lastConnectedAt: Date.now() });
-      saveTrustedDevices(next);
-      return next;
-    });
-  }, []);
-
-  const handleRenameDevice = useCallback((peerId: string, nickname: string) => {
-    setTrustedDevices((prev) => {
-      const next = upsertTrustedDevice(prev, { peerId, nickname });
-      saveTrustedDevices(next);
-      return next;
-    });
-  }, []);
-
-  const handleToggleAutoAccept = useCallback((peerId: string, autoAccept: boolean) => {
-    setTrustedDevices((prev) => {
-      const next = upsertTrustedDevice(prev, { peerId, autoAccept });
-      saveTrustedDevices(next);
-      return next;
-    });
-  }, []);
-
-  const handleRemoveDevice = useCallback((peerId: string) => {
-    setTrustedDevices((prev) => {
-      const next = removeTrustedDevice(prev, peerId);
-      saveTrustedDevices(next);
-      return next;
-    });
-  }, []);
-
-  const handleClearSavedDevices = useCallback(() => {
-    clearTrustedDevicesStorage();
-    setTrustedDevices([]);
-  }, []);
-
-  const handleClearHistory = useCallback(() => {
-    clearHistoryStorage();
-    setHistoryEntries([]);
-  }, []);
-
-  const handleUpdateSettings = useCallback((nextSettings: AppSettings, reconnectPeer: boolean) => {
-    setSettings(nextSettings);
-    saveSettings(nextSettings);
-    if (reconnectPeer) {
-      peerManagerRef.current?.reconfigure(nextSettings.peerServer, nextSettings.deviceName);
-    } else {
-      peerManagerRef.current?.updateLocalDeviceName(nextSettings.deviceName);
-    }
-  }, []);
-
-  const handleEnqueueFiles = useCallback(
-    (items: QueuedFileInput[]) => {
-      if (!remotePeerId) {
-        setErrorBanner('Connect to a peer before sending files.');
-        return;
-      }
-      const peerNickname = resolvedRemoteNickname || `Device ${remotePeerId}`;
-      transferEngineRef.current?.enqueueFiles(items, remotePeerId, peerNickname);
+  const pushToast = useCallback(
+    (notice: Omit<ToastNotice, 'id'>, durationMs = 5000) => {
+      const id = `toast-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [{ ...notice, id }, ...prev].slice(0, 3));
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, durationMs);
     },
-    [remotePeerId, resolvedRemoteNickname],
+    [],
   );
 
-  const handleAcceptFile = useCallback((transferId: number) => {
-    void transferEngineRef.current?.acceptIncomingTransfer(transferId, true);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const handleDeclineFile = useCallback((transferId: number) => {
-    transferEngineRef.current?.declineIncomingTransfer(transferId);
+  const copyToSystemClipboard = useCallback(
+    (text: string) => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      pushToast(
+        {
+          kind: 'success',
+          title: 'Copied to Clipboard',
+          body: text,
+        },
+        2600,
+      );
+    },
+    [pushToast],
+  );
+
+  // Subscribe to LAN Bridge events
+  useEffect(() => {
+    return subscribeEvents((event) => {
+      switch (event.type) {
+        case 'devices-updated':
+          setDevices(event.devices);
+          break;
+        case 'scan-started':
+          setIsScanning(true);
+          break;
+        case 'scan-finished':
+          setIsScanning(false);
+          setDevices(event.devices);
+          pushToast(
+            {
+              kind: 'info',
+              title: 'Local LAN Scan Complete',
+              body: `${event.devices.length} peers active on port 53317`,
+            },
+            2600,
+          );
+          break;
+        case 'transfer-progress':
+          setActiveSession(event.session);
+          break;
+        case 'transfer-completed':
+          setActiveSession(event.session);
+          setHistory((prev) => [event.record, ...prev]);
+          pushToast(
+            {
+              kind: 'success',
+              title: 'Transfer Complete · SHA-256 Verified',
+              body: `${event.record.fileName} (${event.record.direction === 'sent' ? 'to' : 'from'} ${event.record.peerName})`,
+            },
+            4200,
+          );
+          break;
+        case 'transfer-cancelled':
+          setActiveSession((prev) =>
+            prev && prev.id === event.transferId
+              ? { ...prev, status: 'cancelled', speedMbps: 0, etaSeconds: 0 }
+              : prev,
+          );
+          pushToast(
+            {
+              kind: 'info',
+              title: 'Transfer Cancelled',
+              body: 'LAN stream closed cleanly',
+            },
+            2600,
+          );
+          break;
+        case 'clipboard-sent':
+          setClipboardItems((prev) => [event.item, ...prev]);
+          pushToast(
+            {
+              kind: 'success',
+              title: `Beamed to ${event.item.peerName}`,
+              body: event.item.text,
+            },
+            3000,
+          );
+          break;
+        case 'clipboard-received':
+          setClipboardItems((prev) => [event.item, ...prev]);
+          pushToast(
+            {
+              kind: 'clipboard',
+              title: `Clipboard from ${event.item.peerName}`,
+              body: event.item.text,
+              copyValue: event.item.text,
+            },
+            7000,
+          );
+          break;
+        case 'incoming-file-offer':
+          setIncomingOffer(event.offer);
+          break;
+      }
+    });
+  }, [pushToast]);
+
+  // Persist user settings locally
+  const handleUpdateSettings = useCallback((partial: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...partial };
+      try {
+        window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
   }, []);
 
-  const handlePauseTransfer = useCallback((transferId: number) => {
-    transferEngineRef.current?.pauseTransfer(transferId);
+  const handleStageFiles = useCallback((incoming: DroppedFileItem[]) => {
+    if (incoming.length === 0) return;
+    setStagedFiles((prev) => [...prev, ...incoming]);
+    setActiveTab('transfer');
   }, []);
 
-  const handleResumeTransfer = useCallback((transferId: number) => {
-    transferEngineRef.current?.resumeTransfer(transferId);
+  const handleRemoveStagedFile = useCallback((id: string) => {
+    setStagedFiles((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const handleCancelTransfer = useCallback((transferId: number) => {
-    void transferEngineRef.current?.cancelTransfer(transferId);
+  const handleClearStagedFiles = useCallback(() => {
+    setStagedFiles([]);
+  }, []);
+
+  const handleSendStagedFiles = useCallback(async () => {
+    if (stagedFiles.length === 0 || !selectedDevice) return;
+    const batch = [...stagedFiles];
+    setStagedFiles([]);
+    await sendFiles(selectedDevice.id, batch);
+  }, [selectedDevice, stagedFiles]);
+
+  const handleRunSampleTransfer = useCallback(async () => {
+    if (!selectedDevice) return;
+    const bundle = createSampleTransferBundle();
+    await sendFiles(selectedDevice.id, bundle);
+  }, [selectedDevice]);
+
+  const handleCancelTransfer = useCallback(async (transferId: string) => {
+    await cancelTransfer(transferId);
   }, []);
 
   const handleSendClipboardText = useCallback(
-    async (text: string): Promise<boolean> => {
-      const manager = peerManagerRef.current;
-      if (!manager || !manager.isConnected() || !manager.isEncryptionReady() || !remotePeerId) {
-        return false;
+    async (text: string) => {
+      if (!selectedDevice || !text.trim()) return;
+      await sendClipboard(selectedDevice.id, text);
+    },
+    [selectedDevice],
+  );
+
+  const handleSendClipboardFromDraft = useCallback(async () => {
+    if (!clipboardDraft.trim() || !selectedDevice) return;
+    const payload = clipboardDraft;
+    setClipboardDraft('');
+    await sendClipboard(selectedDevice.id, payload);
+  }, [clipboardDraft, selectedDevice]);
+
+  const handleRescanLan = useCallback(async () => {
+    if (isScanning) return;
+    await scanLanDevices();
+  }, [isScanning]);
+
+  const handleToggleAutoAccept = useCallback(
+    async (deviceId: string, enabled: boolean) => {
+      await setDeviceAutoAccept(deviceId, enabled);
+    },
+    [],
+  );
+
+  const handleRespondIncomingOffer = useCallback(
+    async (offerId: string, accept: boolean) => {
+      setIncomingOffer(null);
+      if (accept) {
+        setActiveTab('transfer');
       }
-
-      const id = createId('clip');
-      const sentAt = Date.now();
-      const ok = await manager.sendEncryptedClipboard(id, text, sentAt);
-
-      if (ok) {
-        const peerNickname = resolvedRemoteNickname || `Device ${remotePeerId}`;
-        setClipboardItems((prev) => [
+      await respondToIncomingOffer(offerId, accept);
+      if (!accept) {
+        pushToast(
           {
-            id,
-            peerId: remotePeerId,
-            peerNickname,
-            text,
-            direction: 'sent',
-            timestamp: sentAt,
-            encrypted: true,
+            kind: 'info',
+            title: 'Incoming Transfer Declined',
+            body: 'No files were written to Native Downloads',
           },
-          ...prev,
-        ]);
-        appendHistory({
-          id: createId('hist'),
-          kind: 'clipboard',
-          title: text.slice(0, 80),
-          peerId: remotePeerId,
-          peerNickname,
-          direction: 'sent',
-          status: 'completed',
-          timestamp: sentAt,
-        });
+          2600,
+        );
       }
-      return ok;
     },
-    [appendHistory, remotePeerId, resolvedRemoteNickname],
+    [pushToast],
   );
 
-  const handleScannedPeerId = useCallback(
-    (peerId: string) => {
-      setActiveTab('transfer');
-      handleConnect(peerId);
+  const handleShortcutAction = useCallback(
+    (action: ShortcutAction) => {
+      switch (action) {
+        case 'open-file-picker':
+          setActiveTab('transfer');
+          fileInputRef.current?.click();
+          break;
+        case 'open-folder-picker':
+          setActiveTab('transfer');
+          folderInputRef.current?.click();
+          break;
+        case 'toggle-devices':
+          setIsQrOpen(false);
+          setIsShortcutsOpen(false);
+          setIsDevicesOpen((prev) => !prev);
+          break;
+        case 'rescan-lan':
+          void handleRescanLan();
+          break;
+        case 'open-qr':
+          setIsDevicesOpen(false);
+          setIsShortcutsOpen(false);
+          setIsQrOpen((prev) => !prev);
+          break;
+        case 'tab-transfer':
+          setActiveTab('transfer');
+          break;
+        case 'tab-clipboard':
+          setActiveTab('clipboard');
+          break;
+        case 'tab-history':
+          setActiveTab('history');
+          break;
+        case 'tab-settings':
+          setActiveTab('settings');
+          break;
+        case 'toggle-shortcuts':
+          setIsDevicesOpen(false);
+          setIsQrOpen(false);
+          setIsShortcutsOpen((prev) => !prev);
+          break;
+        case 'escape':
+          if (isQrOpen || isShortcutsOpen || isDevicesOpen) {
+            setIsQrOpen(false);
+            setIsShortcutsOpen(false);
+            setIsDevicesOpen(false);
+          } else if (stagedFiles.length > 0) {
+            setStagedFiles([]);
+          }
+          break;
+        case 'smart-paste':
+          break;
+      }
     },
-    [handleConnect],
+    [handleRescanLan, isDevicesOpen, isQrOpen, isShortcutsOpen, stagedFiles.length],
   );
+
+  const handleSmartPaste = useCallback(
+    (e: ClipboardEvent) => {
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        handleStageFiles(mapBrowserFiles(files));
+        pushToast(
+          {
+            kind: 'info',
+            title: 'Files Pasted into Vault',
+            body: `${files.length} ${files.length === 1 ? 'file' : 'files'} ready to beam`,
+          },
+          2600,
+        );
+        return;
+      }
+
+      const text = e.clipboardData?.getData('text/plain');
+      if (text && text.trim()) {
+        e.preventDefault();
+        setActiveTab('transfer');
+        setClipboardDraft(text.trim());
+        window.setTimeout(() => {
+          clipboardInputRef.current?.focus();
+        }, 20);
+      }
+    },
+    [handleStageFiles, pushToast],
+  );
+
+  useKeyboardShortcuts({
+    onAction: handleShortcutAction,
+    onSmartPasteEvent: handleSmartPaste,
+  });
 
   return (
-    <div className="flex min-h-screen bg-zinc-950 text-zinc-100">
-      {/* Desktop Sidebar */}
-      <DesktopSidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        localPeerId={localPeerId}
-        pendingApprovalCount={pendingApprovalCount}
+    <div className="zephrix-bg min-h-screen flex flex-col text-zinc-100">
+      <HeaderBar
+        devices={devices}
+        selectedDevice={selectedDevice}
+        isDevicesOpen={isDevicesOpen}
+        isScanning={isScanning}
+        onToggleDevices={() => setIsDevicesOpen((prev) => !prev)}
+        onCloseDevices={() => setIsDevicesOpen(false)}
+        onSelectDevice={(id) => setSelectedDeviceId(id)}
+        onToggleAutoAccept={(id, enabled) => {
+          void handleToggleAutoAccept(id, enabled);
+        }}
+        onRescanLan={() => {
+          void handleRescanLan();
+        }}
+        onOpenQr={() => {
+          setIsDevicesOpen(false);
+          setIsShortcutsOpen(false);
+          setIsQrOpen(true);
+        }}
+        onOpenShortcuts={() => {
+          setIsDevicesOpen(false);
+          setIsQrOpen(false);
+          setIsShortcutsOpen(true);
+        }}
       />
 
-      {/* Right Workspace Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <StatusHeader
-          connectionState={connectionState}
-          remotePeerId={remotePeerId}
-          remoteNickname={resolvedRemoteNickname}
-          networkPath={networkPath}
-          cryptoState={cryptoState}
-          isCryptoInspectorOpen={isCryptoInspectorOpen}
-          onToggleCryptoInspector={() => setIsCryptoInspectorOpen((prev) => !prev)}
-          onDisconnect={handleDisconnect}
+      <div className="flex flex-1 min-h-0">
+        <SidebarRail
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          clipboardCount={clipboardItems.length}
+          historyCount={history.length}
         />
 
-        <CryptoInspectorDrawer
-          isOpen={isCryptoInspectorOpen}
-          cryptoState={cryptoState}
-          onClose={() => setIsCryptoInspectorOpen(false)}
-        />
-
-        <main className="flex-1 overflow-y-auto px-4 py-6 pb-24 md:px-8 md:py-8 md:pb-10">
+        <main className="flex-1 min-w-0 p-4 md:p-6 overflow-y-auto">
           {activeTab === 'transfer' && (
             <TransferView
-              localPeerId={localPeerId}
-              remotePeerInput={remotePeerInput}
-              onRemotePeerInputChange={setRemotePeerInput}
-              connectionState={connectionState}
-              handshakeStatus={cryptoState.status}
-              remotePeerId={remotePeerId}
-              remoteNickname={resolvedRemoteNickname}
-              networkPath={networkPath}
-              storageTierInfo={storageTierInfo}
-              errorBanner={errorBanner}
-              onDismissError={() => setErrorBanner(null)}
-              trustedDevices={trustedDevices}
-              activeTransfers={activeTransfers}
-              onConnect={handleConnect}
-              onOpenScanner={() => {
-                void handleOpenScannerClick();
+              devices={devices}
+              selectedDevice={selectedDevice}
+              stagedFiles={stagedFiles}
+              activeSession={activeSession}
+              clipboardDraft={clipboardDraft}
+              clipboardInputRef={clipboardInputRef}
+              fileInputRef={fileInputRef}
+              folderInputRef={folderInputRef}
+              onStageFiles={handleStageFiles}
+              onRemoveStagedFile={handleRemoveStagedFile}
+              onClearStagedFiles={handleClearStagedFiles}
+              onSendStagedFiles={() => {
+                void handleSendStagedFiles();
               }}
-              onRegenerateId={handleRegenerateId}
-              onSaveDevice={handleSaveDevice}
-              onRenameDevice={handleRenameDevice}
-              onToggleAutoAccept={handleToggleAutoAccept}
-              onRemoveDevice={handleRemoveDevice}
-              onEnqueueFiles={handleEnqueueFiles}
-              onAcceptFile={handleAcceptFile}
-              onDeclineFile={handleDeclineFile}
-              onPauseTransfer={handlePauseTransfer}
-              onResumeTransfer={handleResumeTransfer}
-              onCancelTransfer={handleCancelTransfer}
+              onCancelTransfer={(id) => {
+                void handleCancelTransfer(id);
+              }}
+              onRunSampleTransfer={() => {
+                void handleRunSampleTransfer();
+              }}
+              onClipboardDraftChange={setClipboardDraft}
+              onSendClipboard={() => {
+                void handleSendClipboardFromDraft();
+              }}
+              onSelectDevice={setSelectedDeviceId}
+              onToggleAutoAccept={(id, enabled) => {
+                void handleToggleAutoAccept(id, enabled);
+              }}
+              onOpenClipboardTab={() => setActiveTab('clipboard')}
             />
           )}
 
           {activeTab === 'clipboard' && (
             <ClipboardView
-              isConnected={connectionState === 'connected'}
-              handshakeStatus={cryptoState.status}
-              remoteNickname={resolvedRemoteNickname}
-              remotePeerId={remotePeerId}
               items={clipboardItems}
-              onSendText={handleSendClipboardText}
-              onGoToTransfer={() => setActiveTab('transfer')}
+              selectedDevice={selectedDevice}
+              onSendClipboard={(text) => {
+                void handleSendClipboardText(text);
+              }}
+              onCopyText={copyToSystemClipboard}
+              onClearClipboard={() => setClipboardItems([])}
+              onSimulateIncomingClipboard={() =>
+                simulateIncomingEvent('clipboard', settings.requireManualApproval)
+              }
             />
           )}
 
           {activeTab === 'history' && (
             <HistoryView
-              entries={historyEntries}
-              onClearHistory={handleClearHistory}
-              onGoToTransfer={() => setActiveTab('transfer')}
+              records={history}
+              onCopyText={copyToSystemClipboard}
             />
           )}
 
           {activeTab === 'settings' && (
             <SettingsView
               settings={settings}
-              trustedDeviceCount={trustedDevices.length}
-              historyCount={historyEntries.length}
+              historyCount={history.length}
               onUpdateSettings={handleUpdateSettings}
-              onClearSavedDevices={handleClearSavedDevices}
-              onClearHistory={handleClearHistory}
+              onClearHistory={() => {
+                setHistory([]);
+                pushToast(
+                  {
+                    kind: 'info',
+                    title: 'Transfer History Cleared',
+                    body: 'Local transfer log is now empty',
+                  },
+                  2400,
+                );
+              }}
+              onSimulateIncomingFile={() =>
+                simulateIncomingEvent('file', settings.requireManualApproval)
+              }
+              onSimulateIncomingClipboard={() =>
+                simulateIncomingEvent('clipboard', settings.requireManualApproval)
+              }
             />
           )}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <MobileBottomNav
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        pendingApprovalCount={pendingApprovalCount}
+      <QrShareModal
+        open={isQrOpen}
+        deviceName={settings.deviceName}
+        onClose={() => setIsQrOpen(false)}
+        onCopyText={copyToSystemClipboard}
       />
 
-      {/* In-App QR Scanner Modal */}
-      <QrScannerModal
-        isOpen={isScannerOpen}
-        initialProbeResult={cameraProbeResult}
-        onClose={handleCloseScanner}
-        onScanPeerId={handleScannedPeerId}
+      <ShortcutsModal
+        open={isShortcutsOpen}
+        onClose={() => setIsShortcutsOpen(false)}
+      />
+
+      <ToastStack
+        toasts={toasts}
+        incomingOffer={incomingOffer}
+        onDismissToast={dismissToast}
+        onCopyText={copyToSystemClipboard}
+        onRespondOffer={(offerId, accept) => {
+          void handleRespondIncomingOffer(offerId, accept);
+        }}
       />
     </div>
   );

@@ -1,40 +1,90 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-obsidian: #080B10;
+  --color-cyber-cyan: #00E5FF;
+  --color-cyber-magenta: #D946EF;
 }
 
 @layer base {
-  html {
-    color-scheme: dark;
-    font-family: var(--font-sans);
-    background-color: #09090b;
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #080B10;
     color: #f4f4f5;
+    font-family: var(--font-sans);
+    letter-spacing: 0.01em;
   }
 
-  h1, h2, h3, h4 {
+  h1,
+  h2,
+  h3,
+  .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
   }
 
-  button,
-  [role="button"] {
-    cursor: pointer;
-  }
-
-  button:disabled {
-    cursor: not-allowed;
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+/* Subtle custom scrollbars for obsidian cyber-glass panes */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.35);
+}
+
+/* Ambient matte obsidian atmosphere with restrained cyan/magenta depth */
+.zephrix-bg {
+  background-color: #080B10;
+  background-image:
+    radial-gradient(640px circle at 12% -6%, rgba(0, 229, 255, 0.08), transparent 60%),
+    radial-gradient(560px circle at 92% 108%, rgba(217, 70, 239, 0.08), transparent 62%);
+}
+
+/* Frosted Cyber-Glass Bento card surface */
+.bento-card {
+  background-color: rgba(24, 24, 27, 0.6);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Luminous cyan-to-magenta gradient accent button */
+.zephrix-gradient-btn {
+  background-image: linear-gradient(135deg, #00E5FF 0%, #3B82F6 48%, #D946EF 100%);
+  box-shadow: 0 8px 24px -6px rgba(0, 229, 255, 0.35), 0 4px 14px -4px rgba(217, 70, 239, 0.3);
+}
+
+.zephrix-gradient-btn:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 10px 28px -6px rgba(0, 229, 255, 0.45), 0 6px 18px -4px rgba(217, 70, 239, 0.4);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

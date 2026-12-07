@@ -1,7 +1,7 @@
 [package]
 name = "zephrix"
-version = "0.1.0"
-description = "Zephrix - Encrypted P2P File & Clipboard Transfer"
+version = "1.2.30"
+description = "Zephrix - Local-First LAN File & Clipboard Transfer"
 authors = ["Abhay"]
 edition = "2021"
 
@@ -17,3 +17,14 @@ tauri = { version = "2", features = [] }
 tauri-plugin-fs = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time"] }
+axum = { version = "0.7", features = ["http1", "json", "tokio"] }
+tower-http = { version = "0.5", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+socket2 = { version = "0.5", features = ["all"] }
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+tokio-util = { version = "0.7", features = ["io"] }
+urlencoding = "2"

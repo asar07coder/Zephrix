@@ -89,11 +89,14 @@ jobs:
       - name: Initialize Tauri Android project
         run: npx tauri android init --ci
 
-      - name: Add Camera & Network permissions to AndroidManifest.xml
+      - name: Add LAN, Multicast & Cleartext permissions to AndroidManifest.xml
         run: |
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
-            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.CAMERA" />|' "$MANIFEST"
+          if ! grep -q "CHANGE_WIFI_MULTICAST_STATE" "$MANIFEST"; then
+            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    <uses-permission android:name="android.permission.CAMERA" />|' "$MANIFEST"
+          fi
+          if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+            sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
           fi
           cat "$MANIFEST"
 
@@ -119,15 +122,16 @@ jobs:
             KEY_ALIAS="${{ secrets.ANDROID_KEY_ALIAS }}"
             KEY_PASS="${{ secrets.ANDROID_KEY_PASSWORD }}"
           else
+            RAND_PASS=$(openssl rand -hex 12)
             keytool -genkeypair -v \
               -keystore zephrix.keystore \
               -alias zephrix \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass zephrix123 -keypass zephrix123 \
+              -storepass "$RAND_PASS" -keypass "$RAND_PASS" \
               -dname "CN=Zephrix, OU=Personal, O=Zephrix, L=Berhampore, S=WB, C=IN"
-            KS_PASS="zephrix123"
+            KS_PASS="$RAND_PASS"
             KEY_ALIAS="zephrix"
-            KEY_PASS="zephrix123"
+            KEY_PASS="$RAND_PASS"
           fi
 
           zipalign -f -p 4 "$RAW_APK" dist-apk/Zephrix-aligned.apk

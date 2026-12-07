@@ -1,6 +1,0 @@
-{
-  "name": "DirectDrop",
-  "description": "Lightweight dark-mode end-to-end encrypted peer-to-peer file transfer and clipboard utility powered by WebRTC, PeerJS, and WebCrypto.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
-}
