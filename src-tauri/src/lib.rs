@@ -459,10 +459,10 @@ async function send(){{
 
 async fn handle_ping(
     AxumState(state): AxumState<Arc<LanState>>,
-    body: Option<Json<DiscoveryBeacon>>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
+    body: axum::body::Bytes,
 ) -> Json<DiscoveryBeacon> {
-    if let Some(Json(peer_beacon)) = body {
+    if let Ok(peer_beacon) = serde_json::from_slice::<DiscoveryBeacon>(&body) {
         state.upsert_peer(peer_beacon, addr.ip().to_string(), 1);
     }
     Json(state.my_beacon())
